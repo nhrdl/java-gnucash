@@ -3,6 +3,8 @@ package net.raohome.gnucash.sample;
 import java.math.BigDecimal;
 import java.nio.file.Paths;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +28,9 @@ import net.raohome.gnucash.objects.Transaction;
 import static net.raohome.gnucash.sample.UpdateMortgateRecord.findAccountForGUID;
 
 public class UpdatePaystub {
+	/** Max days between paystub pay date and bank deposit date to consider a match. */
+	private static final int MATCH_WINDOW_DAYS = 7;
+
 	public static void main(String[] args) {
 		if (args.length != 3) {
 			System.err
@@ -57,27 +62,83 @@ public class UpdatePaystub {
 
 			for (PaystubInformation psi : paystubInformationList) {
 
-				Transaction trans = createTransaction(session, comment, psi.payDate);
-
 				System.out.printf("%s%n", psi);
+
+				Transaction trans = findDownloadedTransaction(handler, psi);
+				boolean existing = trans != null;
+				if (existing) {
+					System.out.printf("Updating downloaded transaction dated %s%n", trans.getDate());
+					trans.beginEdit();
+					// Drop the placeholder (Imbalance/Orphan) splits; the bank split stays
+					for (Split split : new ArrayList<>(trans.getSplitList().toJavaList(Split::new))) {
+						if (isPlaceholderAccount(split.getAccount())) {
+							split.destroy();
+						}
+					}
+				} else {
+					trans = createTransaction(session, comment, psi.payDate);
+				}
 				handler.transaction = trans;
 
 				handler.addNegativeSplit("Gross", psi.gross);
-				handler.addSplit("Net Pay", psi.netPay);
-
-				for (LineItem lineItem : psi.deductions) {
-					handler.addSplit(lineItem.key(), lineItem.amount());
+				if (!existing) {
+					handler.addSplit("Net Pay", psi.netPay);
 				}
-
-				for (LineItem lineItem : psi.taxes) {
-					handler.addSplit(lineItem.key(), lineItem.amount());
-				}
-
 				trans.commitEdit();
 			}
 			
 			session.save();
 		}
+	}
+
+	private static boolean isPlaceholderAccount(Account account) {
+		String name = account.getName();
+		return name.startsWith("Imbalance") || name.startsWith("Orphan");
+	}
+
+	/**
+	 * Looks in the Net Pay account for a transaction (typically downloaded from the
+	 * financial institution) with the same amount, dated within
+	 * {@link #MATCH_WINDOW_DAYS} of the pay date, and whose other splits are all
+	 * placeholders (Imbalance/Orphan), i.e. not yet categorized. The closest date
+	 * wins. Returns null when there is no match.
+	 */
+	private static Transaction findDownloadedTransaction(TransactionHandler handler, PaystubInformation psi) {
+		String netPayGuid = handler.splitAccountsTable.get("Net Pay");
+		if (netPayGuid == null) {
+			return null;
+		}
+		Account netPayAccount = findAccountForGUID(handler.javaList, netPayGuid).orElseThrow();
+
+		List<Transaction> candidates = new ArrayList<>();
+		netPayAccount.forEachTransaction((t, data) -> {
+			Transaction trans = new Transaction(t);
+			long days = Math.abs(ChronoUnit.DAYS.between(trans.getDate(), psi.payDate));
+			if (days <= MATCH_WINDOW_DAYS && matches(trans, netPayGuid, psi.netPay)) {
+				candidates.add(trans);
+			}
+			return 0;
+		}, null);
+
+		return candidates.stream()
+				.min((a, b) -> Long.compare(Math.abs(ChronoUnit.DAYS.between(a.getDate(), psi.payDate)),
+						Math.abs(ChronoUnit.DAYS.between(b.getDate(), psi.payDate))))
+				.orElse(null);
+	}
+
+	private static boolean matches(Transaction trans, String netPayGuid, BigDecimal netPay) {
+		boolean amountMatch = false;
+		for (Split split : trans.getSplitList().toJavaList(Split::new)) {
+			Account account = split.getAccount();
+			if (netPayGuid.equals(account.getGUID().guidToString())) {
+				if (split.getAmount().compareTo(netPay) == 0) {
+					amountMatch = true;
+				}
+			} else if (!isPlaceholderAccount(account)) {
+				return false;
+			}
+		}
+		return amountMatch;
 	}
 
 	private static Transaction createTransaction(Session session, String comment, LocalDate date) {

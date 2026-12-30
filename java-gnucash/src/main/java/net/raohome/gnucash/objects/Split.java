@@ -45,4 +45,16 @@ public class Split extends BaseObject {
 		
 		xaccSplitSetSharePriceAndAmount(pointer, pricePtr, amountPtr);
 	}
+
+	public Account getAccount() {
+		return new Account(xaccSplitGetAccount(pointer));
+	}
+
+	public BigDecimal getAmount() {
+		return convertNumber(xaccSplitGetAmount(Arena.ofAuto(), pointer));
+	}
+
+	public void destroy() {
+		xaccSplitDestroy(pointer);
+	}
 }
