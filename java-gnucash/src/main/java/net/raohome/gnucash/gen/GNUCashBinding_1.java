@@ -41,7 +41,7 @@ class GNUCashBinding_1 extends GNUCashBinding$shared {
 
     static final SymbolLookup SYMBOL_LOOKUP = SymbolLookup.libraryLookup(System.mapLibraryName("gnc-engine"), LIBRARY_ARENA)
             .or(SymbolLookup.libraryLookup(System.mapLibraryName("gnc-core-utils"), LIBRARY_ARENA))
-            .or(SymbolLookup.libraryLookup(System.mapLibraryName("glib-2.0"), LIBRARY_ARENA))
+            .or(SymbolLookup.libraryLookup("libglib-2.0.so.0", LIBRARY_ARENA))
             .or(SymbolLookup.loaderLookup())
             .or(Linker.nativeLinker().defaultLookup());
 

@@ -135,7 +135,7 @@ public class PaymentRecord {
 
 	public static BigDecimal convertCurrency(String val) {
 		val = val.replaceAll("\\p{C}", "");
-		if (val.startsWith("$") == false) {
+		if (val.contains("$") == false) {
 			val = "$"+val;
 		}
 		DecimalFormatSymbols symbols = new DecimalFormatSymbols(Locale.US);

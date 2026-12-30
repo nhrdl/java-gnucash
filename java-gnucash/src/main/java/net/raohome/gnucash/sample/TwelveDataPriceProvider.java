@@ -21,19 +21,13 @@ package net.raohome.gnucash.sample;
 
 import java.io.InputStream;
 import java.math.BigDecimal;
+import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.time.Duration;
 
-import com.fasterxml.jackson.annotation.JsonAutoDetect.Visibility;
-import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.annotation.PropertyAccessor;
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.SerializationFeature;
 
 import net.raohome.gnucash.objects.JSONUtils;
 
@@ -96,34 +90,67 @@ public class TwelveDataPriceProvider implements PriceProvider {
 		return null;
 	}
 
+	
+	
+
 	PriceInformation makeCall(String sUrl, String symbol, int count) {
-		if (count == 3) {
-			System.err.println("Too many attempts. Aborting call for " + sUrl);
-			return null;
-		}
-		URI url = URI.create(sUrl);
-		try (InputStream is = url.toURL().openStream()) {
-			// byte[] allBytes = is.readAllBytes();
-			// String str = new String(allBytes);
-			ObjectReader reader = JSONUtils.getMapper().readerFor(PriceInformation.class);
-			PriceInformation info = reader.readValue(is);
-			if (info.code != null) {
-				if (429 == info.code) {
-					System.out.println("Encountered rate limit. Waiting...");
-					Thread.sleep(Duration.ofSeconds(90));
-					return makeCall(sUrl, symbol, count + 1);
-				}
-				else {
-					System.out.printf("Error, cannot find price for %s, message %s, code %d%n", symbol, info.message,
-							info.code); // The site rate limits
-					return null;
-				}
-			}
-			return info;
-		} catch (Exception e) {
-			throw new RuntimeException(e);
-		}
+	    if (count == 3) {
+	        System.err.println("Too many attempts. Aborting call for " + sUrl);
+	        return null;
+	    }
+	    
+	    HttpURLConnection connection = null;
+	    try {
+	        URI url = URI.create(sUrl);
+	        connection = (HttpURLConnection) url.toURL().openConnection();
+	        connection.setRequestMethod("GET");
+
+	        // Read the HTTP response code directly from the header
+	        int responseCode = connection.getResponseCode();
+
+	        // Handle HTTP 429 Rate Limit directly from headers
+	        if (responseCode == 429) {
+	            System.out.println("Encountered 429 rate limit via HTTP Header. Waiting...");
+	            Thread.sleep(Duration.ofSeconds(90).toMillis());
+	            return makeCall(sUrl, symbol, count + 1);
+	        }
+
+	        // Determine which stream to read (normal vs error)
+	        InputStream is = (responseCode >= 200 && responseCode < 300) 
+	            ? connection.getInputStream() 
+	            : connection.getErrorStream();
+
+	        if (is == null) {
+	            System.err.println("No response body received for " + symbol);
+	            return null;
+	        }
+
+	        try (InputStream autoCloseIs = is) {
+	            ObjectReader reader = JSONUtils.getMapper().readerFor(PriceInformation.class);
+	            PriceInformation info = reader.readValue(autoCloseIs);
+	            
+	            // Check for API-level payload errors (if code is inside JSON response)
+	            if (info != null && info.code != null) {
+	                if (429 == info.code) {
+	                    System.out.println("Encountered 429 rate limit via JSON payload. Waiting...");
+	                    Thread.sleep(Duration.ofSeconds(90).toMillis());
+	                    return makeCall(sUrl, symbol, count + 1);
+	                } else {
+	                    System.out.printf("Error, cannot find price for %s, message %s, code %d%n", symbol, info.message, info.code);
+	                    return null;
+	                }
+	            }
+	            return info;
+	        }
+	    } catch (Exception e) {
+	        throw new RuntimeException(e);
+	    } finally {
+	        if (connection != null) {
+	            connection.disconnect();
+	        }
+	    }
 	}
+
 
 	public static void main(String[] args) throws Exception {
 		if (args.length != 1) {
