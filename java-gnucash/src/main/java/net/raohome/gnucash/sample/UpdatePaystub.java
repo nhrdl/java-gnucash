@@ -51,9 +51,9 @@ public class UpdatePaystub {
 	private static final int MATCH_WINDOW_DAYS = 7;
 
 	public static void main(String[] args) {
-		if (args.length != 3) {
+		if (args.length != 4) {
 			System.err
-					.println("Usage AccountTotals <gnucash file path> <paystub splits defintion path> <pdf file path>");
+					.println("Usage UpdatePaystub <gnucash file path> <paystub splits defintion path> <pdf file path> <bank deposit description>");
 			System.exit(1);
 		}
 		Engine.init();
@@ -76,6 +76,7 @@ public class UpdatePaystub {
 			handler.javaList = javaList;
 			handler.splitAccountsTable = splitAccountsTable;
 			handler.session = session;
+			handler.depositDescription = args[3];
 
 			String comment = String.format("Imported from %s", args[2]);
 
@@ -93,6 +94,15 @@ public class UpdatePaystub {
 						if (isPlaceholderAccount(split.getAccount())) {
 							split.destroy();
 						}
+					}
+					
+					String description = trans.getDescription();
+					if (description == null) {
+						trans.setDescription(comment);
+					}
+					else {
+						String cmt = String.format("%s: %s", description, comment);
+						trans.setDescription(cmt);
 					}
 				} else {
 					trans = createTransaction(session, comment, psi.payDate);
@@ -117,9 +127,9 @@ public class UpdatePaystub {
 
 	/**
 	 * Looks in the Net Pay account for a transaction (typically downloaded from the
-	 * financial institution) with the same amount, dated within
-	 * {@link #MATCH_WINDOW_DAYS} of the pay date, and whose other splits are all
-	 * placeholders (Imbalance/Orphan), i.e. not yet categorized. The closest date
+	 * financial institution) whose description contains
+	 * the deposit description supplied on the command line and whose Net Pay split has the same amount,
+	 * dated within {@link #MATCH_WINDOW_DAYS} of the pay date. The closest date
 	 * wins. Returns null when there is no match.
 	 */
 	private static Transaction findDownloadedTransaction(TransactionHandler handler, PaystubInformation psi) {
@@ -130,14 +140,12 @@ public class UpdatePaystub {
 		Account netPayAccount = findAccountForGUID(handler.javaList, netPayGuid).orElseThrow();
 
 		List<Transaction> candidates = new ArrayList<>();
-		netPayAccount.forEachTransaction((t, data) -> {
-			Transaction trans = new Transaction(t);
+		for (Transaction trans : netPayAccount.getTransactions()) {
 			long days = Math.abs(ChronoUnit.DAYS.between(trans.getDate(), psi.payDate));
-			if (days <= MATCH_WINDOW_DAYS && matches(trans, netPayGuid, psi.netPay)) {
+			if (days <= MATCH_WINDOW_DAYS && matches(trans, netPayGuid, psi.netPay, handler.depositDescription)) {
 				candidates.add(trans);
 			}
-			return 0;
-		}, null);
+		}
 
 		return candidates.stream()
 				.min((a, b) -> Long.compare(Math.abs(ChronoUnit.DAYS.between(a.getDate(), psi.payDate)),
@@ -145,19 +153,19 @@ public class UpdatePaystub {
 				.orElse(null);
 	}
 
-	private static boolean matches(Transaction trans, String netPayGuid, BigDecimal netPay) {
-		boolean amountMatch = false;
+	private static boolean matches(Transaction trans, String netPayGuid, BigDecimal netPay,
+			String depositDescription) {
+		String description = trans.getDescription();
+		if (description == null || !description.toUpperCase().contains(depositDescription.toUpperCase())) {
+			return false;
+		}
 		for (Split split : trans.getSplitList().toJavaList(Split::new)) {
-			Account account = split.getAccount();
-			if (netPayGuid.equals(account.getGUID().guidToString())) {
-				if (split.getAmount().compareTo(netPay) == 0) {
-					amountMatch = true;
-				}
-			} else if (!isPlaceholderAccount(account)) {
-				return false;
+			if (netPayGuid.equals(split.getAccount().getGUID().guidToString())
+					&& split.getAmount().compareTo(netPay) == 0) {
+				return true;
 			}
 		}
-		return amountMatch;
+		return false;
 	}
 
 	private static Transaction createTransaction(Session session, String comment, LocalDate date) {
@@ -177,6 +185,8 @@ public class UpdatePaystub {
 		List<Account> javaList;
 		Map<String, String> splitAccountsTable;
 		Session session;
+		/** Text identifying the bank deposit; matched case-insensitively against the description. */
+		String depositDescription;
 
 		public Split addNegativeSplit(String keyword, BigDecimal amount) {
 			return addSplit(keyword, amount.negate());

@@ -99,6 +99,16 @@ public class Account extends BaseObject {
 		xaccAccountTreeForEachTransaction(pointer, callbackPtr, pointer);
 	}
 	
+	/** Transactions that have a split in this account (this account only, not descendants). */
+	public List<Transaction> getTransactions() {
+		GList<Split> splits = new GList<>(xaccAccountGetSplitList(pointer), Split::new);
+		List<Transaction> result = new ArrayList<>();
+		for (Split split : splits.toJavaList(Split::new)) {
+			result.add(new Transaction(xaccSplitGetParent(split.pointer)));
+		}
+		return result;
+	}
+
 	public Commodity getCommodity() {
 		return new Commodity(xaccAccountGetCommodity(pointer));
 	}
