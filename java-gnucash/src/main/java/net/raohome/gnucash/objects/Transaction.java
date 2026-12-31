@@ -67,6 +67,10 @@ public class Transaction extends BaseObject {
 		return new Transaction(transactionPtr);
 	}
 
+	public LocalDate getDate() {
+		return getTimestamp(xaccTransGetDate(pointer)).toLocalDate();
+	}
+
 	public void setType(byte type) {
 		xaccTransSetTxnType(pointer, type);
 	}
