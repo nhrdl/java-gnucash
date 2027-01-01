@@ -28,6 +28,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 
@@ -47,13 +48,15 @@ import net.raohome.gnucash.objects.Transaction;
 import static net.raohome.gnucash.sample.UpdateMortgateRecord.findAccountForGUID;
 
 public class UpdatePaystub {
-	/** Max days between paystub pay date and bank deposit date to consider a match. */
+	/**
+	 * Max days between paystub pay date and bank deposit date to consider a match.
+	 */
 	private static final int MATCH_WINDOW_DAYS = 7;
 
 	public static void main(String[] args) {
 		if (args.length != 4) {
-			System.err
-					.println("Usage UpdatePaystub <gnucash file path> <paystub splits defintion path> <pdf file path> <bank deposit description>");
+			System.err.println(
+					"Usage UpdatePaystub <gnucash file path> <paystub splits defintion path> <pdf file path> <bank deposit description>");
 			System.exit(1);
 		}
 		Engine.init();
@@ -82,6 +85,17 @@ public class UpdatePaystub {
 
 			for (PaystubInformation psi : paystubInformationList) {
 
+				boolean canProceed = true;
+				for (LineItem item : psi.deductions) {
+					if ("RSU".equals(item.key())) {
+						canProceed = false;
+						break;
+					}
+				}
+				if (!canProceed) {
+					System.out.printf("Seems like RSU transaction on - %s. Skipping...%n", psi.payDate);
+					continue;
+				}
 				System.out.printf("%s%n", psi);
 
 				Transaction trans = findDownloadedTransaction(handler, psi);
@@ -92,15 +106,16 @@ public class UpdatePaystub {
 					// Drop the placeholder (Imbalance/Orphan) splits; the bank split stays
 					for (Split split : new ArrayList<>(trans.getSplitList().toJavaList(Split::new))) {
 						if (isPlaceholderAccount(split.getAccount())) {
+							System.out.println("Destroying:" + split.getAccount().getName());
 							split.destroy();
 						}
+
 					}
-					
+
 					String description = trans.getDescription();
 					if (description == null) {
 						trans.setDescription(comment);
-					}
-					else {
+					} else {
 						String cmt = String.format("%s: %s", description, comment);
 						trans.setDescription(cmt);
 					}
@@ -113,22 +128,57 @@ public class UpdatePaystub {
 				if (!existing) {
 					handler.addSplit("Net Pay", psi.netPay);
 				}
+				ArrayList<Split> splitList = new ArrayList<>(trans.getSplitList().toJavaList(Split::new));
+				List<LineItem> nonExisting = psi.deductions.stream().filter(l -> {
+					return splitExists(l, splitList, handler);
+				}).toList();
+
+				for (LineItem lineItem : nonExisting) {
+					handler.addSplit(lineItem.key(), lineItem.amount());
+				}
+
+				nonExisting = psi.taxes.stream().filter(l -> {
+					return splitExists(l, splitList, handler);
+				}).toList();
+				for (LineItem lineItem : nonExisting) {
+					handler.addSplit(lineItem.key(), lineItem.amount());
+				}
+
 				trans.commitEdit();
 			}
-			
+
 			session.save();
 		}
 	}
 
+	private static boolean splitExists(LineItem item, List<Split> splitList, TransactionHandler handler) {
+		if ("Miscellaneous".equals(item.key()) && BigDecimal.ZERO.compareTo(item.amount()) > 0) {
+			return false;
+		}
+		String guid = handler.splitAccountsTable.get(item.key());
+		if (guid == null) {
+			System.err.printf("Cannot find account for %s%n", item.key());
+			throw new RuntimeException(String.format("Cannot find account for %s", item.key()));
+		}
+		Optional<Account> account = findAccountForGUID(handler.javaList, guid);
+		for (Split split : splitList) {
+			String acctName = split.getAccount().getName();
+			if (account.get().getName().equals(acctName)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	private static boolean isPlaceholderAccount(Account account) {
 		String name = account.getName();
-		return name.startsWith("Imbalance") || name.startsWith("Orphan");
+		return name.startsWith("Imbalance") || name.startsWith("Orphan") || name.startsWith("Finovera");
 	}
 
 	/**
 	 * Looks in the Net Pay account for a transaction (typically downloaded from the
-	 * financial institution) whose description contains
-	 * the deposit description supplied on the command line and whose Net Pay split has the same amount,
+	 * financial institution) whose description contains the deposit description
+	 * supplied on the command line and whose Net Pay split has the same amount,
 	 * dated within {@link #MATCH_WINDOW_DAYS} of the pay date. The closest date
 	 * wins. Returns null when there is no match.
 	 */
@@ -153,8 +203,7 @@ public class UpdatePaystub {
 				.orElse(null);
 	}
 
-	private static boolean matches(Transaction trans, String netPayGuid, BigDecimal netPay,
-			String depositDescription) {
+	private static boolean matches(Transaction trans, String netPayGuid, BigDecimal netPay, String depositDescription) {
 		String description = trans.getDescription();
 		if (description == null || !description.toUpperCase().contains(depositDescription.toUpperCase())) {
 			return false;
@@ -185,7 +234,10 @@ public class UpdatePaystub {
 		List<Account> javaList;
 		Map<String, String> splitAccountsTable;
 		Session session;
-		/** Text identifying the bank deposit; matched case-insensitively against the description. */
+		/**
+		 * Text identifying the bank deposit; matched case-insensitively against the
+		 * description.
+		 */
 		String depositDescription;
 
 		public Split addNegativeSplit(String keyword, BigDecimal amount) {
@@ -202,9 +254,10 @@ public class UpdatePaystub {
 			Split split = Split.newSplit(session.getBook());
 			split.setAccount(account.orElseThrow());
 			split.setParent(transaction);
-			
+
 			return split;
 		}
+
 		public Split addShareSplit(String keyword, BigDecimal value, BigDecimal quantity) {
 			String guid = splitAccountsTable.get(keyword);
 			if (guid == null) {
@@ -215,13 +268,13 @@ public class UpdatePaystub {
 			Split split = Split.newSplit(session.getBook());
 			split.setAccount(account.orElseThrow());
 			split.setParent(transaction);
-			
+
 			split.setValue(value);
 			split.setAmount(quantity);
-			
+
 			return split;
 		}
-		
+
 		public Split addSplit(String keyword, BigDecimal amount) {
 			String guid = splitAccountsTable.get(keyword);
 			if (guid == null) {
